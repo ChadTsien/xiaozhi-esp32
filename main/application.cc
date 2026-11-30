@@ -25,6 +25,7 @@
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
+// 是否开启回声消除
 #if CONFIG_USE_DEVICE_AEC && CONFIG_USE_SERVER_AEC
 #error "CONFIG_USE_DEVICE_AEC and CONFIG_USE_SERVER_AEC cannot be enabled at the same time"
 #elif CONFIG_USE_DEVICE_AEC
@@ -64,11 +65,11 @@ Application::~Application() {
 bool Application::SetDeviceState(DeviceState state) { return state_machine_.TransitionTo(state); }
 
 void Application::Initialize() {
-    auto& board = Board::GetInstance();
-    SetDeviceState(kDeviceStateStarting);
+    auto& board = Board::GetInstance();    // 获取当前开发板
+    SetDeviceState(kDeviceStateStarting);  // 将设备状态切换为启动中
 
     // Setup the display
-    auto display = board.GetDisplay();
+    auto display = board.GetDisplay();   // 获取 Display 显示对象,在板子配置中，此对象配置为 OledDisplay
     display->SetupUI();
     // Print board name/version info
     display->SetChatMessage("system", SystemInfo::GetUserAgent().c_str());
