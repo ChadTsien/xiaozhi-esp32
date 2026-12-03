@@ -149,11 +149,16 @@ void McpServer::AddCommonTools() {
         std::lock_guard lock(tools_mutex_);    //  对工具列表的互斥锁加锁，避免其他任务同时修改它
         original_tools.swap(tools_);    // 交换两个容器: tools_ 和 original_tools 的内容
     }
-    auto& board = Board::GetInstance();
+    auto& board = Board::GetInstance();   // 获取当前板卡
 
     // Do not add custom tools here.
     // Custom tools must be added in the board's InitializeTools function.
-
+    
+    /*
+    *   工具的注册结构
+    *   每次调用 AddTool，都需要提供: 工具名称，工具描述，参数定义，执行回调
+    *       
+    */
     AddTool("self.get_device_status",
             "Provides the real-time information of the device, including the current status of the "
             "audio speaker, screen, battery, network, and why the device last restarted.\n"
@@ -168,13 +173,15 @@ void McpServer::AddCommonTools() {
             PropertyList(), [&board](const PropertyList& properties) -> ReturnValue {
                 return board.GetDeviceStatusJson();
             });
-
+    
+    //  [&board] 表示应用访问原来的板卡对象
+    //  (const PropertyList& properties) properties: 以后执行Lambda时，由调用者传入
     AddTool("self.audio_speaker.set_volume",
             "Set the volume of the audio speaker. If the current volume is unknown, you must call "
             "`self.get_device_status` tool first and then call this tool.",
             PropertyList({Property("volume", kPropertyTypeInteger, 0, 100)}),
             [&board](const PropertyList& properties) -> ReturnValue {
-                auto codec = board.GetAudioCodec();
+                auto codec = board.GetAudioCodec();  // 取得板卡的音频设备接口
                 codec->SetOutputVolume(properties["volume"].value<int>());
                 return true;
             });
