@@ -144,10 +144,10 @@ void McpServer::AddCommonTools() {
     // **重要** 为了提升响应速度，我们把常用的工具放在前面，利用 prompt cache 的特性。
 
     // Backup the original tools list and restore it after adding the common tools.
-    decltype(tools_) original_tools;
+    decltype(tools_) original_tools;   // 创建一个和工具列表类型相同的空容器
     {
-        std::lock_guard lock(tools_mutex_);
-        original_tools.swap(tools_);
+        std::lock_guard lock(tools_mutex_);    //  对工具列表的互斥锁加锁，避免其他任务同时修改它
+        original_tools.swap(tools_);    // 交换两个容器: tools_ 和 original_tools 的内容
     }
     auto& board = Board::GetInstance();
 
