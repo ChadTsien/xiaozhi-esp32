@@ -81,7 +81,7 @@
 
 struct AudioServiceCallbacks {
     std::function<void(void)> on_send_queue_available;
-    std::function<void(const std::string&)> on_wake_word_detected;
+    std::function<void(const std::string&)> on_wake_word_detected;    // 接收唤醒词
     std::function<void(bool)> on_vad_change;
     std::function<void(void)> on_audio_testing_queue_full;
     // Fired when the decode/playback queues and their in-flight work are drained.

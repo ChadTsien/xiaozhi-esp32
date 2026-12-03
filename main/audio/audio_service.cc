@@ -59,7 +59,7 @@ void AudioService::Initialize(AudioCodec* codec) {
         decoder_duration_ms_ = OPUS_FRAME_DURATION_MS;
         decoder_frame_size_ = decoder_sample_rate_ / 1000 * OPUS_FRAME_DURATION_MS;
     }
-    esp_opus_enc_config_t opus_enc_cfg = AS_OPUS_ENC_CONFIG();
+    esp_opus_enc_config_t opus_enc_cfg = AS_OPUS_ENC_CONFIG();  // 创建 Opus 编码器
     ret = esp_opus_enc_open(&opus_enc_cfg, sizeof(esp_opus_enc_config_t), &opus_encoder_);
     if (opus_encoder_ == nullptr) {
         ESP_LOGE(TAG, "Failed to create audio encoder, error code: %d", ret);
@@ -67,9 +67,9 @@ void AudioService::Initialize(AudioCodec* codec) {
         encoder_sample_rate_ = 16000;
         encoder_duration_ms_ = OPUS_FRAME_DURATION_MS;
         esp_opus_enc_get_frame_size(opus_encoder_, &encoder_frame_size_, &encoder_outbuf_size_);
-        encoder_frame_size_ = encoder_frame_size_ / sizeof(int16_t);
+        encoder_frame_size_ = encoder_frame_size_ / sizeof(int16_t);    // 取得所需的输入帧大小喝输出缓冲区大小
     }
-
+    // 配置音频输出重采样器，把麦克风输入的音频转换为16kHz采样率，供后续音频处理和 Opus 编码使用
     if (codec->input_sample_rate() != 16000) {
         esp_ae_rate_cvt_cfg_t input_resampler_cfg = RATE_CVT_CFG(
             codec->input_sample_rate(), ESP_AUDIO_SAMPLE_RATE_16K, codec->input_channels());
