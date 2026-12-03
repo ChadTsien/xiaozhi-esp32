@@ -46,9 +46,10 @@ AudioService::~AudioService() {
 }
 
 void AudioService::Initialize(AudioCodec* codec) {
-    codec_ = codec;
+    codec_ = codec;  // AudioCodec 对接麦克风、扬声器等硬件
     codec_->Start();
 
+    // 创建 Opus 解码器：为播放做准备
     esp_opus_dec_cfg_t opus_dec_cfg =
         OPUS_DEC_CFG(codec->output_sample_rate(), OPUS_FRAME_DURATION_MS);
     auto ret = esp_opus_dec_open(&opus_dec_cfg, sizeof(esp_opus_dec_cfg_t), &opus_decoder_);
