@@ -147,7 +147,7 @@ void McpServer::AddCommonTools() {
     decltype(tools_) original_tools;   // 创建一个和工具列表类型相同的空容器
     {
         std::lock_guard lock(tools_mutex_);    //  对工具列表的互斥锁加锁，避免其他任务同时修改它
-        original_tools.swap(tools_);    // 交换两个容器: tools_ 和 original_tools 的内容
+        original_tools.swap(tools_);    // 交换两个容器: tools_ 和 original_tools 的内容，此时 tools_ = [] 即为空容器，而 original_tools = [当前工具]
     }
     auto& board = Board::GetInstance();   // 获取当前板卡
 
@@ -227,17 +227,17 @@ void McpServer::AddCommonTools() {
                 "  A JSON object that provides the photo information.",
                 PropertyList({Property("question", kPropertyTypeString)}),
                 [](const PropertyList& properties, const McpRequestContext& context) -> ToolResult {
-                    auto camera = Board::GetInstance().GetCamera();
+                    auto camera = Board::GetInstance().GetCamera();   // 获取摄像头
                     if (camera == nullptr) {
                         return std::unexpected("Camera unavailable");
                     }
                     // Lower the priority to do the camera capture
-                    TaskPriorityReset priority_reset(1);
+                    TaskPriorityReset priority_reset(1);    // 降低当前任务的优先级
 
-                    if (!camera->Capture()) {
+                    if (!camera->Capture()) {     // 调用 Capture() 拍照
                         return std::unexpected("Failed to capture photo");
                     }
-                    auto question = properties["question"].value<std::string>();
+                    auto question = properties["question"].value<std::string>();  // 提取用户问题
                     auto result = context.vision ? camera->Explain(question, context.vision->url,
                                                                    context.vision->token)
                                                  : camera->Explain(question);

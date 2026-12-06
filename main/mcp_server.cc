@@ -37,10 +37,10 @@ void McpServer::LogToolInventory() const {
 }
 
 void McpServer::AddTool(std::unique_ptr<McpTool> tool) {
-    std::lock_guard lock(tools_mutex_);
+    std::lock_guard lock(tools_mutex_);   // 加锁
     // Prevent adding duplicate tools
     if (std::find_if(tools_.begin(), tools_.end(), [&tool](const auto& existing) {
-            return existing->name() == tool->name();
+            return existing->name() == tool->name();   // 比较工具名称
         }) != tools_.end()) {
         ESP_LOGW(TAG, "Tool %s already added", tool->name().c_str());
         return;
