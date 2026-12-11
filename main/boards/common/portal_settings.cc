@@ -490,20 +490,20 @@ SaveResult SaveSleep(const Values& submitted) {
 std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
     using namespace wifi_config;
     return {
-        {.id = "ota",
-         .title = "OTA",
+        {.id = "ota",    // 程序内部识别这个设置组的标识
+         .title = "OTA",     // 网页显示的标题
          .fields = {{.id = "ota_url", .label = "Custom OTA URL",
                      .help = "Leave blank to use the default OTA server.",
-                     .max_length = Ota::kMaxUrlLength}},
-         .translations = kOtaTranslations,
+                     .max_length = Ota::kMaxUrlLength}},    // 这一组包含那些输入项
+         .translations = kOtaTranslations,      // 不同语言对应的显示文字
          .load = [] {
-             Settings settings("wifi", false);
+             Settings settings("wifi", false);    
              auto url = settings.GetString("ota_url");
              if (!Ota::IsValidUrl(url)) {
                  url.clear();
              }
-             return Values{{"ota_url", std::move(url)}};
-         },
+             return Values{{"ota_url", std::move(url)}};   
+         },     // 页面需要当前设置时，调用他读取
          .save = SaveOta},
         {.id = "sleep",
          .title = "Sleep mode",

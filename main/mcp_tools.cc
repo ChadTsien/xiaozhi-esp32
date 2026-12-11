@@ -248,15 +248,15 @@ void McpServer::AddCommonTools() {
                 });
     }
 #endif
-
+    // 注册 Tavily 搜索工具
     if (McpTools::HasTavilyApiKey()) {
-        SetTavilyToolEnabled(*this, true);
+        SetTavilyToolEnabled(*this, true);   // this 指向当前 McpServer 对象的指针
     }
 
     // Restore the original tools list to the end of the tools list
     std::lock_guard lock(tools_mutex_);
     tools_.insert(tools_.end(), std::make_move_iterator(original_tools.begin()),
-                  std::make_move_iterator(original_tools.end()));
+                  std::make_move_iterator(original_tools.end()));  // 将原工具追加到新增的后面
 }
 
 void McpServer::AddUserOnlyTools() {
