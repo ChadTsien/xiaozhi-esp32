@@ -55,9 +55,9 @@ void WifiBoard::StartNetwork() {
 
     // Initialize WiFi manager
     WifiManagerConfig config;
-    config.ssid_prefix = "Xiaozhi";    // 设备配网热点的名称前缀
-    config.language = Lang::CODE;      // 配网页面使用的语言
-    config.advanced_groups = MakeXiaozhiPortalSettings();   // 配网页面的高级设置项
+    config.ssid_prefix = "CoffeeLab";
+    config.language = Lang::CODE;
+    config.advanced_groups = MakeXiaozhiPortalSettings();
 
     // Set a DHCP hostname so the router shows a friendly name instead of "espressif".
     // Uses the same "<prefix>-<last 2 MAC bytes>" scheme as the config AP SSID.
@@ -67,7 +67,7 @@ void WifiBoard::StartNetwork() {
         snprintf(hostname, sizeof(hostname), "%s-%02X%02X", config.ssid_prefix.c_str(), mac[4], mac[5]);
         config.station_hostname = hostname;
     }
-    wifi_manager.Initialize(config);
+    wifi_manager.Initialize(config);    // 初始化 Wi-Fi 管理器
 
     // Set unified event callback - forward to NetworkEvent with SSID data
     wifi_manager.SetEventCallback([this](WifiEvent event, const std::string& data) {
@@ -98,19 +98,19 @@ void WifiBoard::StartNetwork() {
 }
 
 void WifiBoard::TryWifiConnect() {
-    auto& ssid_manager = SsidManager::GetInstance();
-    bool have_ssid = !ssid_manager.GetSsidList().empty();
+    auto& ssid_manager = SsidManager::GetInstance();   // 取得已保存的 Wi-Fi 列表
+    bool have_ssid = !ssid_manager.GetSsidList().empty();  
 
     if (have_ssid) {
         // Start connection attempt with timeout
         ESP_LOGI(TAG, "Starting WiFi connection attempt");
         esp_timer_start_once(connect_timer_, CONNECT_TIMEOUT_SEC * 1000000ULL);
-        WifiManager::GetInstance().StartStation();
+        WifiManager::GetInstance().StartStation();    // 设备作为 WIFI 客户端
     } else {
         // No SSID configured, enter config mode
         // Wait for the board version to be shown
         vTaskDelay(pdMS_TO_TICKS(1500));
-        StartWifiConfigMode();
+        StartWifiConfigMode();    // 进入配网
     }
 }
 
@@ -170,11 +170,11 @@ void WifiBoard::OnWifiConnectTimeout(void* arg) {
 void WifiBoard::StartWifiConfigMode() {
     in_config_mode_ = true;
     // Transition to wifi configuring state
-    Application::GetInstance().SetDeviceState(kDeviceStateWifiConfiguring);
+    Application::GetInstance().SetDeviceState(kDeviceStateWifiConfiguring);    // 将设备的运行状态切换为 正在配网
 #ifdef CONFIG_USE_HOTSPOT_WIFI_PROVISIONING
     auto& wifi_manager = WifiManager::GetInstance();
 
-    wifi_manager.StartConfigAp();
+    wifi_manager.StartConfigAp();    // 启动配置热点
 
     // Show config prompt after a short delay
     Application::GetInstance().Schedule([&wifi_manager]() {

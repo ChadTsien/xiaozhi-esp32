@@ -206,7 +206,7 @@ void Application::Run() {
         MAIN_EVENT_PROTOCOL_PENDING;
 
     while (true) {
-        auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
+        auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);   // 阻塞等待唤醒词
 
         if (bits & MAIN_EVENT_ERROR) {
             if (GetDeviceState() == kDeviceStateNotifying) {
@@ -667,6 +667,7 @@ void Application::InitializeProtocol() {
                     SetDeviceState(kDeviceStateSpeaking);
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
+                ESP_LOGI(TAG, "[TRACE] tts stop received");
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
@@ -685,10 +686,18 @@ void Application::InitializeProtocol() {
                         glyphs.clear();
                     }
                     ESP_LOGI(TAG, "<< %s", text->valuestring);
+                    // Schedule([display, message = std::string(text->valuestring),
+                    //           glyphs = std::move(glyphs), bpp]() {
+                    //     display->AddTextGlyphs(glyphs, bpp);
+                    //     display->SetChatMessage("assistant", message.c_str());
+                    // });
                     Schedule([display, message = std::string(text->valuestring),
-                              glyphs = std::move(glyphs), bpp]() {
+                            glyphs = std::move(glyphs), bpp]() {
+                        ESP_LOGI(TAG, "[TRACE] subtitle begin");
                         display->AddTextGlyphs(glyphs, bpp);
+                        ESP_LOGI(TAG, "[TRACE] subtitle glyphs done");
                         display->SetChatMessage("assistant", message.c_str());
+                        ESP_LOGI(TAG, "[TRACE] subtitle done");
                     });
                 }
             }
@@ -1087,8 +1096,9 @@ void Application::HandleStateChangedEvent() {
 
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
-                // Only AFE wake word can be detected in speaking mode
-                audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+                // Temporarily disable wake-word processing during playback.
+                // Listening state re-enables it after the reply finishes.
+                audio_service_.EnableWakeWordDetection(false);
             }
             audio_service_.ResetDecoder();
             break;

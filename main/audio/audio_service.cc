@@ -424,7 +424,26 @@ void AudioService::OpusCodecTask() {
                 };
                 esp_audio_dec_info_t dec_info = {};
                 std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
+                // auto ret = esp_opus_dec_decode(opus_decoder_, &raw, &out_frame, &dec_info);
+                static uint32_t decode_count = 0;
+                uint32_t current_decode = ++decode_count;
+
+                if (current_decode <= 10 || current_decode % 50 == 0) {
+                    ESP_LOGI(TAG, "[TRACE] decode begin #%lu, opus=%u bytes, sample_rate=%d, frame=%d",
+                            (unsigned long)current_decode,
+                            (unsigned)packet->payload.size(),
+                            packet->sample_rate,
+                            packet->frame_duration);
+                }
+
                 auto ret = esp_opus_dec_decode(opus_decoder_, &raw, &out_frame, &dec_info);
+
+                if (current_decode <= 10 || current_decode % 50 == 0) {
+                    ESP_LOGI(TAG, "[TRACE] decode end #%lu, ret=%d, pcm=%u bytes",
+                            (unsigned long)current_decode,
+                            ret,
+                            (unsigned)out_frame.decoded_size);
+                }
                 decoder_lock.unlock();
                 if (ret == ESP_AUDIO_ERR_OK) {
                     task.pcm.resize(out_frame.decoded_size / sizeof(int16_t));
