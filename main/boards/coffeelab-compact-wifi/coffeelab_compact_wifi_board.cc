@@ -7,6 +7,7 @@
 #include "lamp_controller.h"
 #include "led/single_led.h"
 #include "mcp_server.h"
+#include "motor_speed_controller.h"
 #include "system_reset.h"
 #include "wifi_board.h"
 
@@ -16,6 +17,12 @@
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
+#include <esp_timer.h>
+
+#include <algorithm>
+#include <cinttypes>
+#include <cmath>
+#include <mutex>
 
 #ifdef SH1106
 #include <esp_lcd_panel_sh1106.h>
@@ -30,9 +37,33 @@ private:
     static constexpr auto kMotorPwmChannel = LEDC_CHANNEL_0;
     static constexpr auto kMotorPwmResolution = LEDC_TIMER_10_BIT;
     static constexpr int kMotorPwmFrequencyHz = 20000;
+    static constexpr uint32_t kMotorMaxDuty = (1U << kMotorPwmResolution) - 1;
     static constexpr int kFgCountLimit = 32767;
+    static constexpr int kFgPulsesPerOutputRevolution =
+        MOTOR_FG_PULSES_PER_ROTOR_REVOLUTION * MOTOR_ROTOR_REVOLUTIONS_PER_OUTPUT_REVOLUTION;
+    static constexpr int64_t kMotorControlIntervalUs = 100000;
+    static constexpr int64_t kMotorControlTimeoutUs = 500000;
+    static constexpr int64_t kMotorLogIntervalUs = 1000000;
+    static constexpr int64_t kFgStartupTimeoutUs = 3000000;
+    static constexpr int64_t kFgRunningTimeoutUs = 800000;
+    static constexpr int64_t kMotorStopWaitUs = 1000000;
+    static constexpr float kSpeedFilterTimeConstantS = 0.25f;
+    static_assert(kFgPulsesPerOutputRevolution > 0);
 
+    std::mutex motor_mutex_;
+    MotorSpeedController motor_speed_;
     pcnt_unit_handle_t motor_fg_unit_ = nullptr;
+    esp_timer_handle_t motor_control_timer_ = nullptr;
+    const char* motor_fault_ = nullptr;
+    uint32_t motor_duty_ = 0;
+    float measured_rpm_ = 0.0f;
+    int64_t motor_drive_started_us_ = 0;
+    int64_t motor_drive_stopped_us_ = 0;
+    int64_t last_fg_sample_us_ = 0;
+    int64_t last_fg_edge_us_ = 0;
+    int64_t last_fg_log_us_ = 0;
+    uint32_t last_fg_count_ = 0;
+    uint32_t last_fg_log_count_ = 0;
     i2c_master_bus_handle_t display_i2c_bus_;
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
     esp_lcd_panel_handle_t panel_ = nullptr;
@@ -157,10 +188,11 @@ private:
     }
 
     void InitializeMotor() {
-        // High turns on the external MOSFET and pulls the driver's reverse input low.
+        // 设置电机正反转，换向前需要电机停下来，可以做个加减速曲线  GPIO-8
         ESP_ERROR_CHECK(gpio_set_level(MOTOR_REVERSE_GPIO, 0));
         ESP_ERROR_CHECK(gpio_set_direction(MOTOR_REVERSE_GPIO, GPIO_MODE_OUTPUT));
 
+        // PWM GPIO-10
         ledc_timer_config_t timer = {};
         timer.speed_mode = kMotorPwmMode;
         timer.duty_resolution = kMotorPwmResolution;
@@ -177,6 +209,7 @@ private:
         pwm.duty = 0;
         ESP_ERROR_CHECK(ledc_channel_config(&pwm));
 
+        // 转速读取引脚  GPIO-9
         pcnt_unit_config_t unit = {};
         unit.clk_src = PCNT_CLK_SRC_DEFAULT;
         unit.low_limit = -kFgCountLimit;
@@ -196,40 +229,181 @@ private:
         ESP_ERROR_CHECK(pcnt_unit_enable(motor_fg_unit_));
         ESP_ERROR_CHECK(pcnt_unit_clear_count(motor_fg_unit_));
         ESP_ERROR_CHECK(pcnt_unit_start(motor_fg_unit_));
+
+        const int64_t now_us = esp_timer_get_time();
+        last_fg_sample_us_ = now_us;
+        last_fg_edge_us_ = now_us;
+        last_fg_log_us_ = now_us;
+        motor_drive_stopped_us_ = now_us;
+        esp_timer_create_args_t control_timer = {};
+        control_timer.callback = [](void* arg) {
+            static_cast<CoffeeLabCompactWifiBoard*>(arg)->UpdateMotorSpeed();
+        };
+        control_timer.arg = this;
+        control_timer.name = "motor_speed";
+        control_timer.skip_unhandled_events = true;
+        ESP_ERROR_CHECK(esp_timer_create(&control_timer, &motor_control_timer_));
+        ESP_ERROR_CHECK(esp_timer_start_periodic(motor_control_timer_, kMotorControlIntervalUs));
+    }
+
+    void StopMotorOnFault(const char* fault, int64_t now_us) {
+        if (motor_fault_ != nullptr) {
+            return;
+        }
+        motor_fault_ = fault;
+        motor_speed_ = {};
+        const auto err = ledc_stop(kMotorPwmMode, kMotorPwmChannel, 0);
+        if (err == ESP_OK) {
+            motor_duty_ = 0;
+            motor_drive_stopped_us_ = now_us;
+        }
+        ESP_LOGE(TAG, "Motor fault: %s; PWM stop: %s", fault, esp_err_to_name(err));
+    }
+
+    void ApplyMotorDuty(uint32_t duty, int64_t now_us) {
+        if (duty == motor_duty_) {
+            return;
+        }
+        if (ledc_set_duty(kMotorPwmMode, kMotorPwmChannel, duty) != ESP_OK ||
+            ledc_update_duty(kMotorPwmMode, kMotorPwmChannel) != ESP_OK) {
+            StopMotorOnFault("PWM update failed", now_us);
+            return;
+        }
+        if (motor_duty_ == 0) {
+            motor_drive_started_us_ = now_us;
+        } else if (duty == 0) {
+            motor_drive_stopped_us_ = now_us;
+        }
+        motor_duty_ = duty;
+    }
+
+    void UpdateMotorSpeed() {
+        // MCP runs on the application task. Neither task waits for the other.
+        std::unique_lock lock(motor_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return;
+        }
+        int count = 0;
+        const int64_t now_us = esp_timer_get_time();
+        if (pcnt_unit_get_count(motor_fg_unit_, &count) != ESP_OK) {
+            StopMotorOnFault("FG read failed", now_us);
+            return;
+        }
+        const int64_t elapsed_us = now_us - last_fg_sample_us_;
+        if (elapsed_us <= 0) {
+            return;
+        }
+
+        const auto total = static_cast<uint32_t>(count);
+        const uint32_t pulses = total - last_fg_count_;
+        last_fg_sample_us_ = now_us;
+        last_fg_count_ = total;
+        if (pulses != 0) {
+            last_fg_edge_us_ = now_us;
+        }
+
+        const float elapsed_s = elapsed_us / 1000000.0f;
+        const float sample_rpm = (pulses * 60.0f) / (kFgPulsesPerOutputRevolution * elapsed_s);
+        measured_rpm_ +=
+            (sample_rpm - measured_rpm_) * (elapsed_s / (kSpeedFilterTimeConstantS + elapsed_s));
+
+        if (motor_duty_ != 0) {
+            const bool startup = last_fg_edge_us_ <= motor_drive_started_us_;
+            const int64_t last_feedback_us = startup ? motor_drive_started_us_ : last_fg_edge_us_;
+            const int64_t timeout_us = startup ? kFgStartupTimeoutUs : kFgRunningTimeoutUs;
+            if (elapsed_us > kMotorControlTimeoutUs) {
+                StopMotorOnFault("speed control update timed out", now_us);
+            } else if (now_us - last_feedback_us >= timeout_us) {
+                StopMotorOnFault("no FG pulses while motor drive is active", now_us);
+            }
+        }
+        if (motor_fault_ == nullptr) {
+            const float duty = motor_speed_.Update(measured_rpm_, std::min(elapsed_s, 0.2f));
+            ApplyMotorDuty(static_cast<uint32_t>(std::lround(duty * kMotorMaxDuty)), now_us);
+        }
+
+        if (now_us - last_fg_log_us_ >= kMotorLogIntervalUs) {
+            const uint32_t log_pulses = total - last_fg_log_count_;
+            const double frequency = log_pulses * 1000000.0 / (now_us - last_fg_log_us_);
+            last_fg_log_us_ = now_us;
+            last_fg_log_count_ = total;
+            const float measured_rpm = measured_rpm_;
+            const int target_rpm = motor_speed_.target_rpm();
+            const float reference_rpm = motor_speed_.reference_rpm();
+            const double duty_percent = motor_duty_ * 100.0 / kMotorMaxDuty;
+            lock.unlock();
+            ESP_LOGI(TAG,
+                     "GPIO%d FG: %.1f Hz, output shaft: %.1f RPM, target: %d RPM, ramp: %.1f RPM, "
+                     "duty: %.1f%% (pulses=%" PRIu32 ", total=%" PRIu32 ")",
+                     MOTOR_FG_GPIO, frequency, measured_rpm, target_rpm, reference_rpm,
+                     duty_percent, log_pulses, total);
+        }
+    }
+
+    ToolResult SetMotorSpeed(int rpm) {
+        const std::unique_lock lock(motor_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return std::unexpected("Motor controller is busy. Retry the speed command.");
+        }
+        if (motor_fault_ != nullptr) {
+            if (rpm != 0) {
+                return std::unexpected(std::string(motor_fault_) +
+                                       ". Check the motor and FG, then send 0 RPM to reset.");
+            }
+            const auto err = ledc_stop(kMotorPwmMode, kMotorPwmChannel, 0);
+            if (err != ESP_OK) {
+                return std::unexpected(esp_err_to_name(err));
+            }
+            motor_duty_ = 0;
+            motor_drive_stopped_us_ = esp_timer_get_time();
+            motor_fault_ = nullptr;
+        }
+        motor_speed_.SetTarget(rpm);
+        return ReturnValue(rpm);
+    }
+
+    ToolResult SetMotorReverse(bool reverse) {
+        const std::unique_lock lock(motor_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return std::unexpected("Motor controller is busy. Retry the direction command.");
+        }
+        int count = 0;
+        const auto err = pcnt_unit_get_count(motor_fg_unit_, &count);
+        if (err != ESP_OK) {
+            return std::unexpected(esp_err_to_name(err));
+        }
+        const int64_t now_us = esp_timer_get_time();
+        if (motor_fault_ != nullptr || motor_speed_.target_rpm() != 0 ||
+            motor_speed_.reference_rpm() != 0.0f || motor_duty_ != 0 ||
+            static_cast<uint32_t>(count) != last_fg_count_ ||
+            now_us - last_fg_edge_us_ < kMotorStopWaitUs ||
+            now_us - motor_drive_stopped_us_ < kMotorStopWaitUs) {
+            return std::unexpected(
+                "Set 0 RPM and wait for the output shaft to stop before reversing.");
+        }
+        const auto direction_err = gpio_set_level(MOTOR_REVERSE_GPIO, reverse);
+        if (direction_err != ESP_OK) {
+            return std::unexpected(esp_err_to_name(direction_err));
+        }
+        return ReturnValue(true);
     }
 
     void InitializeTools() {
         static LampController lamp(LAMP_GPIO);
         auto& mcp = McpServer::GetInstance();
         mcp.AddTool(
-            "self.motor.set_reverse", "Select motor direction after the motor has stopped.",
+            "self.motor.set_reverse",
+            "Set motor direction after commanding 0 RPM and waiting for the output shaft to stop.",
             PropertyList({Property("reverse", kPropertyTypeBoolean)}),
-            [](const PropertyList& properties) -> ToolResult {
-                if (ledc_get_duty(kMotorPwmMode, kMotorPwmChannel) != 0) {
-                    return std::unexpected("Set motor PWM to 0% and wait for the motor to stop.");
-                }
-                auto err = gpio_set_level(MOTOR_REVERSE_GPIO, properties["reverse"].value<bool>());
-                if (err != ESP_OK) {
-                    return std::unexpected(esp_err_to_name(err));
-                }
-                return ReturnValue(true);
+            [this](const PropertyList& properties) -> ToolResult {
+                return SetMotorReverse(properties["reverse"].value<bool>());
             });
-        mcp.AddTool("self.motor.set_pwm",
-                    "Set the motor PWM duty cycle from 0 (off) to 100 percent.",
-                    PropertyList({Property("percent", kPropertyTypeInteger, 0, 100)}),
-                    [](const PropertyList& properties) -> ToolResult {
-                        const int percent = properties["percent"].value<int>();
-                        constexpr uint32_t max_duty = (1U << kMotorPwmResolution) - 1;
-                        const uint32_t duty = (max_duty * percent + 50) / 100;
-                        // MCP calls run on the application task and serialize duty changes.
-                        auto err = ledc_set_duty(kMotorPwmMode, kMotorPwmChannel, duty);
-                        if (err == ESP_OK) {
-                            err = ledc_update_duty(kMotorPwmMode, kMotorPwmChannel);
-                        }
-                        if (err != ESP_OK) {
-                            return std::unexpected(esp_err_to_name(err));
-                        }
-                        return ReturnValue(true);
+        mcp.AddTool("self.motor.set_speed",
+                    "Set the motor output shaft target speed in revolutions per minute (RPM). "
+                    "Use this for spoken speed requests. Set 0 RPM to ramp down and stop.",
+                    PropertyList({Property("rpm", kPropertyTypeInteger, 0, MOTOR_MAX_OUTPUT_RPM)}),
+                    [this](const PropertyList& properties) -> ToolResult {
+                        return SetMotorSpeed(properties["rpm"].value<int>());
                     });
         mcp.AddTool("self.motor.get_fg_pulse_count",
                     "Read the cumulative FG rising-edge count since boot.", PropertyList(),

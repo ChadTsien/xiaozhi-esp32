@@ -56,6 +56,10 @@
 
 #define MOTOR_REVERSE_GPIO GPIO_NUM_8
 #define MOTOR_FG_GPIO GPIO_NUM_9
+// FG measures the rotor, which turns 27 times per output shaft revolution.
+#define MOTOR_FG_PULSES_PER_ROTOR_REVOLUTION 14
+#define MOTOR_ROTOR_REVOLUTIONS_PER_OUTPUT_REVOLUTION 27
+#define MOTOR_MAX_OUTPUT_RPM 2000
 #define MOTOR_PWM_GPIO GPIO_NUM_10
 
 #endif  // _BOARD_CONFIG_H_
